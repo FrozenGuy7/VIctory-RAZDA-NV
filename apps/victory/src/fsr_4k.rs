@@ -141,6 +141,43 @@ pub(super) fn prepare_fsr_4k(image: &mut PreparedImage, preset: FsrPreset) -> Re
     Ok(())
 }
 
+/// `VICTORY_OWN_UPSCALER=1`: the title keeps its own temporal upscaler
+/// (type 6, a Series X's) instead of picking FidelityFX FSR 4 (type 7) on a
+/// Series S. Both functions of the retail build that make that choice return
+/// 6. Port of VIctory-NVIDIA #68 (KyleS98, from fxceless/victory-fork#798):
+/// there FSR 4 ran through the translator, and without it the prologue's
+/// cell went 28.5 -> 30.9 fps, 88 -> 38 MB of title memory copied a frame
+/// and 21.6 -> 0.8 MB copied back. Here, with `VICTORY_FSR_PC=1`, the
+/// title's FSR 4 call goes to the PC's FSR 4.1.2 instead; this trades that
+/// picture for the title's own TAA. Off by default.
+pub(super) fn own_upscaler_requested() -> bool {
+    std::env::var_os("VICTORY_OWN_UPSCALER").is_some_and(|v| v == "1")
+}
+
+/// Patches the retail build to keep its own upscaler ([`own_upscaler_requested`]).
+pub(super) fn prepare_own_upscaler(image: &mut PreparedImage) -> Result<()> {
+    ensure!(
+        image.original_hash.to_hex().as_str() == RETAIL_BUILD,
+        "VICTORY_OWN_UPSCALER is unavailable for this game build"
+    );
+    // `mov eax, 6; ret`: the upscaler a Series X uses.
+    const UPSCALER_6: [u8; 6] = [0xb8, 0x06, 0x00, 0x00, 0x00, 0xc3];
+    const CHOICE: u32 = 0x007e_93f0;
+    const CHOICE_PER_FRAME: u32 = 0x0540_0190;
+    ensure!(
+        *field::<6>(image, CHOICE)? == [0x48, 0x83, 0xec, 0x28, 0x80, 0x3d],
+        "Unexpected upscaler choice"
+    );
+    ensure!(
+        *field::<6>(image, CHOICE_PER_FRAME)? == [0x48, 0x83, 0xec, 0x28, 0x48, 0x8b],
+        "Unexpected per-frame upscaler choice"
+    );
+    *field::<6>(image, CHOICE)? = UPSCALER_6;
+    *field::<6>(image, CHOICE_PER_FRAME)? = UPSCALER_6;
+    println!("title patch    the title keeps its own upscaler (VICTORY_OWN_UPSCALER=1)");
+    Ok(())
+}
+
 fn field<const N: usize>(image: &mut PreparedImage, rva: u32) -> Result<&mut [u8; N]> {
     let offset = image
         .info

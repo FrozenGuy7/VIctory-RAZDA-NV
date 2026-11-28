@@ -193,7 +193,12 @@ pub fn run(
                 .map_err(anyhow::Error::msg)
                 .with_context(|| format!("loading the PC FSR upscaler from {}", dir.display()))?;
         }
-        victory_loader::load(&prepared, &images)?
+        if fsr_4k::own_upscaler_requested() {
+            fsr_4k::prepare_own_upscaler(&mut prepared)?;
+            victory_loader::load(&prepared, &cfg.cache_subdir("images/own-upscaler")?)?
+        } else {
+            victory_loader::load(&prepared, &images)?
+        }
     };
     // The program is mapped from the copy `load` wrote: the file's bytes
     // and their patched copy are not read again, and were held for the
