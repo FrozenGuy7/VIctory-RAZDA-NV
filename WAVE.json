@@ -1,0 +1,8 @@
+{
+  "wave": 13,
+  "channel": "dev",
+  "commit": "25476f3",
+  "date": "2026-11-28",
+  "runtime_exe": "RAZDA4A_XEN.exe",
+  "notes": "Stage D+1: PR #6 verified + shader compile banner + RAZDA4A XEN branding & dual native/FG HUD + opt-in VICTORY_SKIP_INTRO + 4 atomic Wave 12-13 CPU/RAM speedups"
+}
