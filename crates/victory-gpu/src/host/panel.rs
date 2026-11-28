@@ -574,11 +574,18 @@ fn paint_hud(s: &Snapshot) -> Canvas {
     let mut c = Canvas::new(BASE_W, BASE_H, BG);
     c.border(0, 0, BASE_W, BASE_H, BORDER);
 
-    // 1. Large coloured FPS header (doubled when FidelityFX Frame Generation is active).
+    // 1. Large coloured FPS header (always distinguishes native vs Frame Gen).
     let fg = crate::framegen::active();
-    let shown_fps = if fg { s.fps * 2.0 } else { s.fps };
-    let fps_str = format!("{:.0} FPS", shown_fps.round());
-    c.text(14, 12, 4, fps_color(shown_fps), &fps_str);
+    if fg {
+        let nat_str = format!("{:.0} NATIVE", s.fps.round());
+        let fg_str = format!("{:.0} FG", (s.fps * 2.0).round());
+        let x = c.text(14, 15, 3, fps_color(s.fps), &nat_str);
+        let x = c.text(x, 15, 3, SEP, " / ");
+        c.text(x, 15, 3, WHITE, &fg_str);
+    } else {
+        let fps_str = format!("{:.0} NATIVE", s.fps.round());
+        c.text(14, 12, 4, fps_color(s.fps), &fps_str);
+    }
     // Subtle FPS decimal / Frame Gen badge on the right of the header.
     let badge = if fg {
         format!("{:.1}X2 FG", s.fps)
@@ -682,8 +689,8 @@ fn paint_hud(s: &Snapshot) -> Canvas {
         }
     }
 
-    // VICTORY
-    c.text(14, 308, 2, LABEL, "VICTORY");
+    // RAZDA4A
+    c.text(14, 308, 2, LABEL, "RAZDA4A");
     let vic_line = format!("COMMIT {:.1} GiB | DROP {}", s.proc_ram_gb, s.dropped);
     c.text_sep(val_x, 308, 2, WHITE, &trunc(&vic_line, max_chars));
 
@@ -694,6 +701,9 @@ fn paint_hud(s: &Snapshot) -> Canvas {
         s.sys_ram_used_gb, s.sys_ram_total_gb, s.sys_commit_gb
     );
     c.text_sep(val_x, 328, 2, WHITE, &trunc(&ram_line, max_chars));
+
+    // Subtle project watermark along the bottom edge (scale 1, 7 px tall).
+    c.text_sep(14, 344, 1, MUTED, "RAZDA4A XEN | GITHUB.COM/CROSSDUCKING/RAZDA4A-XEN");
 
     c
 }
