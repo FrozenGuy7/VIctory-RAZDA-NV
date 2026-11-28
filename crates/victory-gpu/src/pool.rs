@@ -1307,3 +1307,96 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod buffer_tests {
+    //! The buffers cut from blocks (port of VIctory-NVIDIA #991's tests).
+    use super::*;
+
+    /// What size of buffer is cut from a block, and the piece it takes.
+    #[test]
+    fn buffers_up_to_four_mib_are_cut_at_multiples_of_64_kib() {
+        assert_eq!(buffer_piece(0), Some(64 << 10));
+        assert_eq!(buffer_piece(1), Some(64 << 10));
+        assert_eq!(buffer_piece(64 << 10), Some(64 << 10));
+        assert_eq!(buffer_piece((64 << 10) + 1), Some(128 << 10));
+        assert_eq!(buffer_piece(BUFFER_MOST), Some(BUFFER_MOST));
+        assert_eq!(buffer_piece(BUFFER_MOST + 1), None);
+    }
+
+    /// Upload and shared buffers cut from blocks: apart, mapped, all zeros,
+    /// also a piece used again after its rest.
+    #[test]
+    fn buffers_cut_from_blocks_start_as_zeros_and_come_back() {
+        let Some(host) = crate::host::host() else { return };
+        if !buffers_on() {
+            return;
+        }
+        for kind in [CpuBuffer::Upload, CpuBuffer::Shared] {
+            let a = cpu_buffer(&host.device, kind, 1000).expect("a buffer");
+            let b = cpu_buffer(&host.device, kind, 70_000).expect("a buffer");
+            // SAFETY: plain queries of live buffers.
+            let (at_a, at_b) = unsafe { (a.0.GetGPUVirtualAddress(), b.0.GetGPUVirtualAddress()) };
+            assert!(at_a.abs_diff(at_b) >= 1000, "{kind:?}: the buffers overlap");
+            // SAFETY: the buffers' mappings.
+            unsafe {
+                assert!(std::slice::from_raw_parts(a.1, 1000).iter().all(|&x| x == 0));
+                std::ptr::write_bytes(a.1, 0xab, 1000);
+                std::ptr::write_bytes(b.1, 0xcd, 70_000);
+            }
+            drop((a, b));
+            std::thread::sleep(std::time::Duration::from_millis(REST + 100));
+            let mut again = Vec::new();
+            for _ in 0..4 {
+                let c = cpu_buffer(&host.device, kind, 70_000).expect("a buffer");
+                // SAFETY: the buffer's mapping.
+                assert!(unsafe { std::slice::from_raw_parts(c.1, 70_000) }.iter().all(|&x| x == 0), "{kind:?}: not zeros");
+                again.push(c);
+            }
+        }
+    }
+
+    /// The card copies what the CPU wrote into a pooled upload buffer into a
+    /// pooled shared buffer, both past another buffer in their block.
+    #[test]
+    fn the_card_reads_and_writes_buffers_cut_from_blocks() {
+        let Some(host) = crate::host::host() else { return };
+        if !buffers_on() {
+            return;
+        }
+        const LEN: usize = 100_000;
+        let device = &host.device;
+        let _first_upload = cpu_buffer(device, CpuBuffer::Upload, LEN as u64).expect("an upload buffer");
+        let _first_shared = cpu_buffer(device, CpuBuffer::Shared, LEN as u64).expect("a shared buffer");
+        let (from, from_data) = cpu_buffer(device, CpuBuffer::Upload, LEN as u64).expect("an upload buffer");
+        let (to, to_data) = cpu_buffer(device, CpuBuffer::Shared, LEN as u64).expect("a shared buffer");
+        let pattern: Vec<u8> = (0..LEN).map(|i| (i * 7 + i / 251) as u8).collect();
+        // SAFETY: the buffers' mappings, `LEN` bytes each.
+        unsafe {
+            std::ptr::copy_nonoverlapping(pattern.as_ptr(), from_data, LEN);
+            std::ptr::write_bytes(to_data, 0xee, LEN);
+        }
+        // SAFETY: plain object creation and a copy between two live
+        // buffers, waited for before they go.
+        unsafe {
+            let queue: ID3D12CommandQueue = device
+                .CreateCommandQueue(&D3D12_COMMAND_QUEUE_DESC { Type: D3D12_COMMAND_LIST_TYPE_DIRECT, ..Default::default() })
+                .expect("a queue");
+            let allocator: ID3D12CommandAllocator =
+                device.CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT).expect("an allocator");
+            let list: ID3D12GraphicsCommandList =
+                device.CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, &allocator, None).expect("a list");
+            list.CopyBufferRegion(&to, 0, &from, 0, LEN as u64);
+            list.Close().expect("the list closed");
+            queue.ExecuteCommandLists(&[Some(list.cast().expect("a command list"))]);
+            let fence: ID3D12Fence = device.CreateFence(0, D3D12_FENCE_FLAG_NONE).expect("a fence");
+            queue.Signal(&fence, 1).expect("a signal");
+            let started = std::time::Instant::now();
+            while fence.GetCompletedValue() < 1 {
+                assert!(started.elapsed() < std::time::Duration::from_secs(10), "the copy never ran");
+                std::thread::yield_now();
+            }
+            assert!(std::slice::from_raw_parts(to_data, LEN) == pattern.as_slice(), "the card's copy differs");
+        }
+    }
+}
