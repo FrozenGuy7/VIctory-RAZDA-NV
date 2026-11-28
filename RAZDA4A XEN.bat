@@ -12,6 +12,7 @@ set "ROOT=%~dp0"
 if "%ROOT:~-1%"=="\" set "ROOT=%ROOT:~0,-1%"
 
 set "XEN_FRAMEGEN=1"
+set "XEN_SKIP_INTRO=0"
 set "XEN_PROFILE=balanced"
 if exist "%ROOT%\launcher_prefs.bat" call "%ROOT%\launcher_prefs.bat"
 
@@ -182,8 +183,9 @@ if /I "%XEN_PROFILE%"=="wave13_fps" (
     set "VICTORY_LANE_CORE=1"
 )
 
-REM RDNA4 crash-shader shield
+REM RDNA4 crash-shader shield + optional startup intro skip
 set "VICTORY_SKIP_PIPELINES=240cb516c1af0bc3"
+if "%XEN_SKIP_INTRO%"=="1" set "VICTORY_SKIP_INTRO=1"
 
 REM PC Controls & Perf Overlay (F2 or ~ = mouse-look, F3 = FPS HUD, top-right corner)
 set "VICTORY_KBM_PC=1"

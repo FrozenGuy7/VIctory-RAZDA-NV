@@ -664,7 +664,7 @@ Confirm in `dev` before adding a control. If not in v1, list as TODO:
 
 Keep the customizer usable. Recommended v1 controls (everything else stays at the profile default, still *applied* at launch):
 
-- Frame gen, VSync, allow tearing, HUD-less FG, overlay on/off, overlay corner.
+- Frame gen, VSync, allow tearing, HUD-less FG, overlay on/off, overlay corner, skip startup intro (`VICTORY_SKIP_INTRO=1` / `XEN_SKIP_INTRO=1`, opt-in fast-forward for boot Bink clips; leaves in-game videos untouched).
 - File-physical: Auto / On / Off, with the NVMe warning.
 - Safe Mode budget cluster: texture room %, texture keep %, card buffers MB, card room for targets MB, staging max MB, window budget MB, pipeline workers, submit frames, helper priority, port descriptors.
 - Experimental CBV on/off (when on, set the official trio; when off, unset/remove those three).
