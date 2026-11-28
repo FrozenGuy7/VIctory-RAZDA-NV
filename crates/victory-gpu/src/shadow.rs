@@ -2654,25 +2654,34 @@ fn under_fused() -> bool {
 /// takes `title`'s bytes (the words of the tail that differ, one by one):
 /// `held` is `title` afterwards.
 fn word_runs_put(at: usize, title: &[u8], held: &mut [u8]) -> Vec<(usize, usize)> {
+    let mut runs = Vec::new();
+    word_runs_put_into(at, title, held, &mut runs);
+    runs
+}
+
+/// [`word_runs_put`] into `runs` (cleared first), so that a caller that
+/// compares page after page reuses one vector (from XaviFortes/VIctory-RDNA
+/// 4cc5b117: the refresh's compare allocated a vector for every changed page).
+fn word_runs_put_into(at: usize, title: &[u8], held: &mut [u8], runs: &mut Vec<(usize, usize)>) {
+    runs.clear();
     #[cfg(target_arch = "x86_64")]
     if at.is_multiple_of(4) && title.len().is_multiple_of(4) && title.len() == held.len() && std::arch::is_x86_feature_detected!("avx2") {
         // SAFETY: the processor has AVX2, and the lengths are the same.
-        return unsafe { word_runs_put_avx2(title, held) };
+        unsafe { word_runs_put_avx2(title, held, runs) };
+        return;
     }
-    let runs = dword_runs(at, title, held, 0);
-    for &(r, m) in &runs {
+    runs.extend(dword_runs(at, title, held, 0));
+    for &(r, m) in runs.iter() {
         held[r..r + m].copy_from_slice(&title[r..r + m]);
     }
-    runs
 }
 
 /// # Safety
 /// AVX2, and two slices of one length, whole words.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
-unsafe fn word_runs_put_avx2(title: &[u8], held: &mut [u8]) -> Vec<(usize, usize)> {
+unsafe fn word_runs_put_avx2(title: &[u8], held: &mut [u8], runs: &mut Vec<(usize, usize)>) {
     use std::arch::x86_64::*;
-    let mut runs: Vec<(usize, usize)> = Vec::new();
     let mut push = |from: usize, len: usize| match runs.last_mut() {
         Some((a, n)) if *a + *n == from => *n += len,
         _ => {
@@ -2735,7 +2744,6 @@ unsafe fn word_runs_put_avx2(title: &[u8], held: &mut [u8]) -> Vec<(usize, usize
         }
         i += 4;
     }
-    runs
 }
 
 /// Whether the pages of [`Shadow::merge_under_writes`] are compared on several
@@ -4928,6 +4936,8 @@ impl Shadow {
         thread_local! {
             /// A page of title memory, as read.
             static TITLE: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
+            /// The runs a page's compare found, kept between pages.
+            static RUNS: std::cell::RefCell<Vec<(usize, usize)>> = const { std::cell::RefCell::new(Vec::new()) };
         }
         let Some(card) = self.card.as_ref().filter(|_| !self.data.is_null() && (self.changes_only.load(Ordering::Relaxed) || send_changed())) else {
             if known && self.card.is_some() && !self.data.is_null() && self.landing.load(Ordering::Acquire) && land_echo() && !crate::host::upcheck::on() {
@@ -4967,7 +4977,8 @@ impl Shadow {
                     // Single fused AVX2 compare-and-copy pass (falls back to
                     // `dword_runs` + copy for unaligned slices); unchanged
                     // pages allocate nothing and skip `changed` + `card.dirty`.
-                    let runs = word_runs_put(at, title, held);
+                    let mut runs = RUNS.with_borrow_mut(std::mem::take);
+                    word_runs_put_into(at, title, held, &mut runs);
                     if runs.is_empty() {
                         stats_same += n as u64;
                     } else {
@@ -4978,6 +4989,7 @@ impl Shadow {
                         }
                         stats_runs += runs.len() as u64;
                     }
+                    RUNS.with_borrow_mut(|kept| *kept = runs);
                 }
                 if let Some(was) = was {
                     crate::host::upcheck::note(self.id, at - start, &was, held);
