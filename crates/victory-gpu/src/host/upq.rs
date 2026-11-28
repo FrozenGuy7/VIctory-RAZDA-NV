@@ -103,7 +103,18 @@ static QUEUE: Mutex<Option<Option<Queue>>> = Mutex::new(None);
 /// Since the last frame-rate line: submissions, bytes, copies sent this
 /// way; submissions that went as before because they were too big or
 /// something could not be made.
-pub(super) static STATS: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+pub(super) static STATS: [AtomicU64; 5] = [const { AtomicU64::new(0) }; 5];
+
+/// Uploads smaller than this (`VICTORY_UP_QUEUE_MIN_KIB`, 1024 by default;
+/// 0: every one, as before) stay on the drawing queue: for a tiny upload the
+/// copy queue's own submission and the cross-queue fence cost more than the
+/// copy. From XaviFortes/VIctory-RDNA 4cc5b117.
+fn min_bytes() -> u64 {
+    static MIN: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *MIN.get_or_init(|| {
+        std::env::var("VICTORY_UP_QUEUE_MIN_KIB").ok().and_then(|v| v.trim().parse::<u64>().ok()).unwrap_or(1024).saturating_mul(1024)
+    })
+}
 
 fn make_queue(device: &ID3D12Device) -> Option<Queue> {
     // SAFETY: plain object creation.
@@ -163,6 +174,11 @@ pub(super) unsafe fn send(
     mut record: impl FnMut(usize, &ID3D12Resource, u64),
 ) -> Option<Slot> {
     let began = std::time::Instant::now();
+    let bytes: u64 = ranges.iter().map(|r| r.3).sum();
+    if bytes != 0 && bytes < min_bytes() {
+        STATS[4].fetch_add(1, Relaxed);
+        return None;
+    }
     let total: u64 = ranges.iter().map(|r| r.3.next_multiple_of(256)).sum();
     if total == 0 || total > MOST {
         STATS[3].fetch_add(1, Relaxed);
@@ -283,11 +299,12 @@ pub(super) fn give_back(slot: Slot) {
 
 /// For the frame-rate line.
 pub(super) fn line(frames: f64) {
-    let [subs, bytes, copies, before] = [0, 1, 2, 3].map(|i| STATS[i].swap(0, Relaxed) as f64 / frames);
-    if subs + before > 0.0 {
+    let [subs, bytes, copies, before, small] = STATS.each_ref().map(|n| n.swap(0, Relaxed) as f64 / frames);
+    if subs + before + small > 0.0 {
         tracing::info!(
             "copies in the card's memory brought up on a copy queue per frame (VICTORY_UP_QUEUE): {subs:.1} submissions, \
-             {copies:.0} ranges, {:.1} MB; {before:.1} submissions sent up on the drawing queue (too big, or nothing to send with)",
+             {copies:.0} ranges, {:.1} MB; {before:.1} submissions sent up on the drawing queue (too big, or nothing to send with), \
+             {small:.1} kept there as small (VICTORY_UP_QUEUE_MIN_KIB)",
             bytes / 1048576.0
         );
     }
