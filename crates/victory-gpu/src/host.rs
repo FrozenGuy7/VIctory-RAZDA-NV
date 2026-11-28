@@ -3025,9 +3025,16 @@ struct UploadPool {
 
 static UPLOAD_POOL: Mutex<UploadPool> = Mutex::new(UploadPool { kept: Vec::new(), bytes: 0 });
 
+/// The list upload pool's limit. `VICTORY_UPLOAD_POOL_MB` sets it (still 0
+/// under memory pressure): with 64 MB on a 32 GB PC (limited_host_ram) the
+/// shared buffers of lists were made and freed ~80 times a second in a drive.
 fn upload_pool_budget() -> u64 {
+    static ASKED: OnceLock<Option<u64>> = OnceLock::new();
+    let asked = *ASKED.get_or_init(|| std::env::var("VICTORY_UPLOAD_POOL_MB").ok().and_then(|v| v.trim().parse().ok()));
     if crate::residency::critical_commit() || crate::residency::pressured() {
         0
+    } else if let Some(mb) = asked {
+        mb.saturating_mul(1 << 20)
     } else if crate::residency::limited_host_ram() {
         64 << 20
     } else {
