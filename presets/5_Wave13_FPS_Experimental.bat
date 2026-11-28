@@ -115,6 +115,8 @@ REM === Wave 13 experimental (opt-in deltas) ===
 set "VICTORY_HEAP_RECHECK=0"
 set "VICTORY_PIPELINE_WAIT_MS=16"
 set "VICTORY_LANE_CORE=1"
+set "VICTORY_THIN_THREADS=6"
+set "VICTORY_WC_KEEP_STORES=1"
 
 REM === RDNA4 crash-shader shield + overlay ===
 set "VICTORY_SKIP_PIPELINES=240cb516c1af0bc3"

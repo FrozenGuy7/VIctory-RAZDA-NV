@@ -259,6 +259,7 @@ public static class EnvCatalog
                 env["VICTORY_HEAP_RECHECK"] = "0";
                 env["VICTORY_PIPELINE_WAIT_MS"] = "16";
                 env["VICTORY_LANE_CORE"] = "1";
+                env["VICTORY_THIN_THREADS"] = "6";
                 env["VICTORY_WC_KEEP_STORES"] = "1";
                 break;
         }

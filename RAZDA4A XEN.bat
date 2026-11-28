@@ -175,12 +175,14 @@ if /I "%XEN_PROFILE%"=="safe" (
     set "VICTORY_FILE_PHYSICAL=1"
 )
 if /I "%XEN_PROFILE%"=="wave13_fps" (
-    REM Opt-in. Same three switches as presets\5_Wave13_FPS_Experimental.bat.
+    REM Opt-in. Same switches as presets\5_Wave13_FPS_Experimental.bat.
     REM Run warm_shaders.bat first: a 16 ms pipeline budget drops draws whose
     REM pipeline is not ready. Does not lower VICTORY_COMPUTE_WAIT_MS.
     set "VICTORY_HEAP_RECHECK=0"
     set "VICTORY_PIPELINE_WAIT_MS=16"
     set "VICTORY_LANE_CORE=1"
+    set "VICTORY_THIN_THREADS=6"
+    set "VICTORY_WC_KEEP_STORES=1"
 )
 
 REM RDNA4 crash-shader shield + optional startup intro skip
