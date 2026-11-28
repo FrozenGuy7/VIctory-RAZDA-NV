@@ -111,7 +111,7 @@ mod skip_intro {
             let Resolution::Found { address, .. } = resolved else {
                 return resolved;
             };
-            let ImportSymbol::Name(name) = symbol else {
+            let ImportSymbol::Name { name, .. } = symbol else {
                 return resolved;
             };
             match name.as_str() {
