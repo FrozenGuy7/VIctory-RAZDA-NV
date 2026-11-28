@@ -1304,6 +1304,15 @@ fn framegen_ahead() -> bool {
     *ON.get_or_init(|| std::env::var_os("VICTORY_FRAMEGEN_AHEAD").is_some_and(|v| v == "1"))
 }
 
+/// Set once the title submits its first real 3D world frame (>= 200 draws/frame),
+/// distinguishing startup intro/menu screens from in-game playback.
+static WORLD_ENTERED: AtomicBool = AtomicBool::new(false);
+
+/// Whether the title has entered 3D world rendering (>= 200 draws/frame seen).
+pub(crate) fn world_entered() -> bool {
+    WORLD_ENTERED.load(Ordering::Relaxed)
+}
+
 pub(crate) static MADE: [std::sync::atomic::AtomicU64; 6] = [const { std::sync::atomic::AtomicU64::new(0) }; 6];
 
 /// What of that is alive now, for the memory line (`MADE` counts what was
@@ -10924,6 +10933,9 @@ impl Meter {
         let fps = frames / elapsed.as_secs_f64();
         let ms = elapsed.as_secs_f64() * 1000.0 / frames;
         let draws = (drawn - self.drawn) as f64 / frames;
+        if draws >= 200.0 && !WORLD_ENTERED.load(Ordering::Relaxed) {
+            WORLD_ENTERED.store(true, Ordering::Relaxed);
+        }
         (self.since, self.drawn) = (std::time::Instant::now(), drawn);
         // The lines (every second, and more every 5 s: sorting, system
         // calls, some forty lines written) are made by a thread of ours
