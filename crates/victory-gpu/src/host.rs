@@ -1854,6 +1854,10 @@ pub(crate) struct HostList {
     /// depends on ([`HostList::changed_something`]); no two lists have the
     /// same.
     epoch: std::sync::atomic::AtomicU64,
+    /// Like `epoch`, but NOT bumped on `Vacant` read-only (`SHADER_RESOURCE` /
+    /// `DEPTH_READ`) first-use texture transitions: reading a new texture does
+    /// not invalidate already-ready SRV caches in the same pass.
+    write_epoch: std::sync::atomic::AtomicU64,
     resets: std::sync::atomic::AtomicU32,
     oom_retired: AtomicBool,
     /// Set when `pass_plane` runs mid-list inside `twin_use` so the next draw
@@ -5172,6 +5176,7 @@ impl Host {
             batch_args: Mutex::default(),
             coming: Mutex::default(),
             epoch: std::sync::atomic::AtomicU64::new(next_epoch()),
+            write_epoch: std::sync::atomic::AtomicU64::new(next_epoch()),
             resets: std::sync::atomic::AtomicU32::new(0),
             oom_retired: AtomicBool::new(false),
             plane_clobbered: AtomicBool::new(false),
@@ -7853,12 +7858,29 @@ impl HostList {
     /// buffers up to date depends on: a texture's state, a twin, what was
     /// refreshed.
     pub(crate) fn changed_something(&self) {
+        let e = next_epoch();
+        self.epoch.store(e, Ordering::Relaxed);
+        self.write_epoch.store(e, Ordering::Relaxed);
+    }
+
+    /// Bumps only `epoch` (not `write_epoch`), for `Vacant` read-only texture
+    /// transitions that cannot invalidate any already-ready SRV in this list.
+    #[inline]
+    fn changed_read_only(&self) {
         self.epoch.store(next_epoch(), Ordering::Relaxed);
     }
 
     /// See [`HostList::changed_something`].
     pub(crate) fn epoch(&self) -> u64 {
         self.epoch.load(Ordering::Relaxed)
+    }
+
+    /// Monotonic epoch bumped only on writes, non-read-only transitions, or
+    /// state changes of already-tracked resources (stable across pure-SRV
+    /// draws in a pass).
+    #[inline]
+    pub(crate) fn write_epoch(&self) -> u64 {
+        self.write_epoch.load(Ordering::Relaxed)
     }
 
     /// Returns true once if a mid-list `pass_plane` clobbered command-list
@@ -7878,6 +7900,8 @@ impl HostList {
         resource: crate::object::This,
         wanted: u32,
     ) -> Option<(&'static ID3D12Resource, u32)> {
+        // DEPTH_READ (0x20) | NON_PIXEL_SHADER_RESOURCE (0x40) | PIXEL_SHADER_RESOURCE (0x80)
+        const READ_ONLY_STATES: u32 = 0x20 | 0x40 | 0x80;
         let copy = crate::resource::host_copy(resource)?;
         // SAFETY: as in `crate::resource::host_resource`; the list's states
         // hold the copy from here on.
@@ -7887,7 +7911,11 @@ impl HostList {
         match states.entry(std::sync::Arc::as_ptr(&copy) as usize) {
             std::collections::hash_map::Entry::Vacant(v) => {
                 v.insert((wanted, wanted, copy));
-                self.changed_something();
+                if wanted != 0 && (wanted & !READ_ONLY_STATES) == 0 {
+                    self.changed_read_only();
+                } else {
+                    self.changed_something();
+                }
                 None
             }
             std::collections::hash_map::Entry::Occupied(mut o) => {
@@ -8133,6 +8161,7 @@ impl HostList {
     /// through unordered access: if it is of a kind copied back
     /// ([`crate::texback`]), the list copies it when it closes.
     pub(crate) fn texture_written(&self, resource: crate::object::This) {
+        self.changed_something();
         if !crate::texback::wanted(resource) {
             return;
         }
@@ -8553,6 +8582,7 @@ impl HostList {
         address: usize,
         len: usize,
     ) {
+        self.changed_something();
         // Into write-combined title memory: the card keeps it, nothing is
         // declared (`VICTORY_WC_NO_BACK`).
         if crate::wc::skip_back(address, len, shadow.carded(), shadow.watched_known()) {

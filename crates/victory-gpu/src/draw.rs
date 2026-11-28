@@ -373,9 +373,32 @@ fn argument_copies(first: &std::sync::Arc<crate::shadow::Shadow>) -> Vec<(u64, I
     live.iter().map(|s| (s.id(), s.buffer.clone())).collect()
 }
 
+/// Direct-mapped cache entry for an SRV direct-table slot already mirrored,
+/// marked readable, and tabled at `epoch` for `tested_depth` in this list.
+#[derive(Clone, Copy, Default)]
+struct DirectSrvEntry {
+    handle: u64,
+    words: [u32; 3],
+    tested_depth: usize,
+    epoch: u64,
+    depth_hit: bool,
+}
+
+/// Direct-mapped cache entry for an SRV record `words` already marked readable
+/// at `epoch` for `tested_depth` in this list (shared across pipelines/tables).
+#[derive(Clone, Copy, Default)]
+struct SrvReadableEntry {
+    words: [u32; 3],
+    tested_depth: usize,
+    epoch: u64,
+    depth_hit: bool,
+}
+
 /// What one title list has set, and what its host list was last given.
 #[derive(Default)]
 pub(crate) struct State {
+    direct_srv: Option<Box<[DirectSrvEntry; 256]>>,
+    srv_readable: Option<Box<[SrvReadableEntry; 256]>>,
     pipeline: usize,
     /// View heap, sampler heap.
     heaps: [usize; 2],
@@ -4107,7 +4130,32 @@ impl State {
         }
     }
 
-    fn table_entry(&self, list: &HostList, u: &UsedResource, compute: bool) {
+    #[inline]
+    fn srv_readable_hit(&self, words: [u32; 3], tested_depth: usize, epoch: u64) -> Option<bool> {
+        let cache = self.srv_readable.as_ref()?;
+        let slot = ((words[1] ^ words[2].rotate_left(7)) as usize) & 255;
+        let e = &cache[slot];
+        if e.words == words
+            && e.tested_depth == tested_depth
+            && e.epoch == epoch
+            && crate::descriptor::is_view_live(words[1], words[2])
+        {
+            Some(e.depth_hit)
+        } else {
+            None
+        }
+    }
+
+    #[inline]
+    fn note_srv_readable(&mut self, words: [u32; 3], tested_depth: usize, epoch: u64, depth_hit: bool) {
+        let cache = self
+            .srv_readable
+            .get_or_insert_with(|| Box::new([SrvReadableEntry::default(); 256]));
+        let slot = ((words[1] ^ words[2].rotate_left(7)) as usize) & 255;
+        cache[slot] = SrvReadableEntry { words, tested_depth, epoch, depth_hit };
+    }
+
+    fn table_entry(&mut self, list: &HostList, u: &UsedResource, compute: bool) {
         let Some(Root::Table(table)) = self.roots_ref(compute).get(usize::from(u.slot)) else {
             return;
         };
@@ -4118,6 +4166,62 @@ impl State {
         let (Some(host), Some(index)) = (heap.host(), heap.index(handle)) else {
             return;
         };
+        if u.kind == ResourceType::Srv {
+            // SAFETY: `handle` lies inside the title's live descriptor heap.
+            let words = unsafe { (handle as *const [u32; 3]).read_unaligned() };
+            let tested = TESTED_DEPTH.get();
+            let epoch = list.write_epoch();
+            if words[0] == crate::descriptor::VIEW_TAG {
+                let slot = (((handle >> 5) ^ u64::from(words[1]) ^ (u64::from(words[2]) << 1)) as usize) & 255;
+                if let Some(cache) = self.direct_srv.as_ref() {
+                    let e = &cache[slot];
+                    if e.handle == handle
+                        && e.words == words
+                        && e.tested_depth == tested.0
+                        && e.epoch == epoch
+                        && host.is_quick_made(index, words)
+                        && crate::descriptor::is_view_live(words[1], words[2])
+                    {
+                        if e.depth_hit {
+                            TESTED_DEPTH.set((tested.0, true));
+                        }
+                        return;
+                    }
+                }
+                if let Some(view) = host.mirror(index, handle, true) {
+                    let depth = if let Some(hit) = self.srv_readable_hit(words, tested.0, epoch) {
+                        if hit {
+                            TESTED_DEPTH.set((tested.0, true));
+                        }
+                        hit
+                    } else {
+                        TESTED_DEPTH.set((tested.0, false));
+                        readable(list, u.kind, &view);
+                        let depth = TESTED_DEPTH.get().1;
+                        TESTED_DEPTH.set((tested.0, tested.1 || depth));
+                        self.note_srv_readable(words, tested.0, list.write_epoch(), depth);
+                        depth
+                    };
+                    // Up to date by this draw: not the texture pass's to make.
+                    if crate::descriptor::host::is_texture_view(&view) {
+                        host.texture_slot_tabled(index, true);
+                    } else {
+                        host.slot_tabled(index);
+                    }
+                    let cache = self
+                        .direct_srv
+                        .get_or_insert_with(|| Box::new([DirectSrvEntry::default(); 256]));
+                    cache[slot] = DirectSrvEntry {
+                        handle,
+                        words,
+                        tested_depth: tested.0,
+                        epoch: list.write_epoch(),
+                        depth_hit: depth,
+                    };
+                }
+                return;
+            }
+        }
         if let Some(view) = host.mirror(index, handle, true) {
             readable(list, u.kind, &view);
             // Up to date by this draw: not the texture pass's to make.
@@ -4240,11 +4344,11 @@ impl State {
                 let _p2_fhit = crate::phase2_prof::span(crate::phase2_prof::t::TBL_FRESH_HIT);
                 crate::phase2_prof::inc(crate::phase2_prof::c::CBV_FRESH_HIT);
                 let first = known.first;
-                // This reader had it brought up to date, and nothing in the
-                // list changed since: nothing to do again.
+                // This reader had it brought up to date, and no writes/state-changes
+                // happened in the list since: nothing to do again.
                 let once = ready_once() && selected.is_empty() && !group.has_uav;
                 if once
-                    && known.epoch == list.epoch()
+                    && known.epoch == list.write_epoch()
                     && let Some((_, depth)) = known.ready.iter().find(|(r, _)| *r == reader)
                 {
                     if *depth {
@@ -4257,12 +4361,30 @@ impl State {
                 TESTED_DEPTH.set((depth_before.0, false));
                 for u in entries.iter().filter(|u| u.kind != ResourceType::Cbv) {
                     let k = u.table_offset_dwords / 8;
-                    let view = if (k as usize) < 64 && u.table_offset_dwords.is_multiple_of(8) {
-                        crate::descriptor::view_words(cached_words[k as usize])
+                    let w = if (k as usize) < 64 && u.table_offset_dwords.is_multiple_of(8) {
+                        cached_words[k as usize]
                     } else {
-                        crate::descriptor::view(table + u64::from(u.table_offset_dwords) * 4)
+                        // SAFETY: a descriptor slot in title memory.
+                        unsafe { ((table + u64::from(u.table_offset_dwords) * 4) as *const [u32; 3]).read_unaligned() }
                     };
-                    if let Some(view) = view {
+                    if u.kind == ResourceType::Srv && w[0] == crate::descriptor::VIEW_TAG {
+                        if let Some(hit) = self.srv_readable_hit(w, depth_before.0, list.write_epoch()) {
+                            if hit {
+                                TESTED_DEPTH.set((depth_before.0, true));
+                            }
+                            continue;
+                        }
+                        if let Some(view) = crate::descriptor::view_words(w) {
+                            let prev = TESTED_DEPTH.get().1;
+                            TESTED_DEPTH.set((depth_before.0, false));
+                            readable(list, u.kind, &view);
+                            let hit = TESTED_DEPTH.get().1;
+                            TESTED_DEPTH.set((depth_before.0, prev || hit));
+                            self.note_srv_readable(w, depth_before.0, list.write_epoch(), hit);
+                        }
+                        continue;
+                    }
+                    if let Some(view) = crate::descriptor::view_words(w) {
                         readable(list, u.kind, &view);
                     }
                 }
@@ -4270,23 +4392,41 @@ impl State {
                     if group.entry(k).is_some() {
                         continue;
                     }
-                    let view = if (k as usize) < 64 {
-                        crate::descriptor::view_words(cached_words[k as usize])
+                    let w = if (k as usize) < 64 {
+                        cached_words[k as usize]
                     } else {
-                        crate::descriptor::view(table + u64::from(k) * 32)
+                        // SAFETY: a descriptor slot in title memory.
+                        unsafe { ((table + u64::from(k) * 32) as *const [u32; 3]).read_unaligned() }
                     };
-                    if let Some(view) = view
+                    if w[0] == crate::descriptor::VIEW_TAG
+                        && let Some(hit) = self.srv_readable_hit(w, depth_before.0, list.write_epoch())
+                    {
+                        if hit {
+                            TESTED_DEPTH.set((depth_before.0, true));
+                        }
+                        continue;
+                    }
+                    if let Some(view) = crate::descriptor::view_words(w)
                         && let Some(kind) = view_kind(&view)
                     {
-                        readable(list, kind, &view);
+                        if kind == ResourceType::Srv && w[0] == crate::descriptor::VIEW_TAG {
+                            let prev = TESTED_DEPTH.get().1;
+                            TESTED_DEPTH.set((depth_before.0, false));
+                            readable(list, kind, &view);
+                            let hit = TESTED_DEPTH.get().1;
+                            TESTED_DEPTH.set((depth_before.0, prev || hit));
+                            self.note_srv_readable(w, depth_before.0, list.write_epoch(), hit);
+                        } else {
+                            readable(list, kind, &view);
+                        }
                     }
                 }
                 let depth = TESTED_DEPTH.get().1;
                 TESTED_DEPTH.set((depth_before.0, depth_before.1 || depth));
                 if once && let Some(known) = self.fresh_tables.get_mut(&key) {
-                    // (The epoch as it is now: what this changed itself it
+                    // (The write epoch as it is now: what this changed itself it
                     // need not do again.)
-                    let epoch = list.epoch();
+                    let epoch = list.write_epoch();
                     if known.epoch != epoch {
                         known.epoch = epoch;
                         known.ready.clear();
@@ -4386,7 +4526,7 @@ impl State {
                             recording,
                             words,
                             index,
-                            list.epoch(),
+                            list.write_epoch(),
                             tested.0,
                             used.map(|u| u.kind),
                             is_selected,
@@ -4403,7 +4543,7 @@ impl State {
                             crate::phase2_prof::inc(crate::phase2_prof::c::CBV_SEEN_SHADOW_DIRECT);
                             crate::phase2_prof::inc(crate::phase2_prof::c::CBV_OK_SHADOW);
                             crate::phase2_prof::inc_by(crate::phase2_prof::c::CBV_OK_SHADOW_BYTES, u64::from(listed.cbv_size));
-                            let epoch = list.epoch();
+                            let epoch = list.write_epoch();
                             let wgen = GPU_WRITE_GEN.get() as usize;
                             if listed.ready.0 != epoch || listed.ready.1 != wgen {
                                 if let Some((shadow, address, size)) =
@@ -4425,7 +4565,7 @@ impl State {
                     let was = (listed.ready, listed.tabled);
                     if let Some(kind) = kind {
                         let tested = TESTED_DEPTH.get();
-                        if kind == ResourceType::Srv && listed.ready.0 == list.epoch() && listed.ready.1 == tested.0 {
+                        if kind == ResourceType::Srv && listed.ready.0 == list.write_epoch() && listed.ready.1 == tested.0 {
                             if listed.ready.2 {
                                 TESTED_DEPTH.set((tested.0, true));
                             }
@@ -4435,7 +4575,7 @@ impl State {
                             let depth = TESTED_DEPTH.get().1;
                             TESTED_DEPTH.set((tested.0, tested.1 || depth));
                             if kind == ResourceType::Srv {
-                                listed.ready = (list.epoch(), tested.0, depth);
+                                listed.ready = (list.write_epoch(), tested.0, depth);
                             }
                         }
                     }

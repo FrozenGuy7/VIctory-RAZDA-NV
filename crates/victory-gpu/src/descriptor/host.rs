@@ -3866,6 +3866,19 @@ impl HostHeap {
             && super::is_record_live(i, generation)
     }
 
+    /// Lock-free check that host slot `index` already holds the view described
+    /// by title record `words` (single atomic load).
+    #[inline]
+    pub(crate) fn is_quick_made(&self, index: u32, words: [u32; 3]) -> bool {
+        if index >= self.count || words[0] != VIEW_TAG || !quick_mirror() {
+            return false;
+        }
+        let key = u64::from(words[2]) << 32 | u64::from(words[1]);
+        self.quick
+            .get(index as usize)
+            .is_some_and(|k| k.load(std::sync::atomic::Ordering::Acquire) == key)
+    }
+
     /// Makes host slot `index` from the record the title has at `handle`
     /// if it changed since, and returns the view recorded there. Buffer
     /// views are made only for draws (`for_draw`), which also copy their
