@@ -1309,7 +1309,7 @@ fn framegen_ahead() -> bool {
 static WORLD_ENTERED: AtomicBool = AtomicBool::new(false);
 
 /// Whether the title has entered 3D world rendering (>= 200 draws/frame seen).
-pub(crate) fn world_entered() -> bool {
+pub fn world_entered() -> bool {
     WORLD_ENTERED.load(Ordering::Relaxed)
 }
 
