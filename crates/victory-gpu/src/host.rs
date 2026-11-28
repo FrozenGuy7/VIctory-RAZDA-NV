@@ -444,14 +444,29 @@ fn buffers_wait(setting: Option<&str>) -> bool {
     setting.is_none_or(|v| v.trim() != "textures")
 }
 
+/// Whether new memory is also made with `CREATE_NOT_RESIDENT` and made
+/// resident with `MakeResident` before the mapping wait ([`mapped`]): only
+/// for `VICTORY_WAIT_RESIDENT=1`. Otherwise (unset, `2` or `textures`) memory
+/// is resident at creation and only its mapping is waited for (`textures`:
+/// for texture memory only, as before). On an
+/// RX 9070 XT the `MakeResident` path (~85 calls a second, up to 210 ms each)
+/// was the prime suspect of a 0x50 bugcheck in amdkmdag.sys (VidMm paging,
+/// 2026-11-28); the mapping wait alone is what fixed the 2026-11-25 losses.
+fn make_resident() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        wait_resident() && matches!(std::env::var("VICTORY_WAIT_RESIDENT").ok().as_deref().map(str::trim), Some("1"))
+    })
+}
+
 /// [`not_resident`] for plain buffers.
 pub(crate) fn not_resident_buffer() -> D3D12_HEAP_FLAGS {
-    if wait_resident_buffers() { D3D12_HEAP_FLAG_CREATE_NOT_RESIDENT } else { D3D12_HEAP_FLAG_NONE }
+    if make_resident() && wait_resident_buffers() { D3D12_HEAP_FLAG_CREATE_NOT_RESIDENT } else { D3D12_HEAP_FLAG_NONE }
 }
 
 /// [`resident`] for plain buffers.
 pub(crate) fn resident_buffer(device: &ID3D12Device, object: &impl Interface) -> windows::core::Result<()> {
-    if !wait_resident_buffers() {
+    if !make_resident() || !wait_resident_buffers() {
         return Ok(());
     }
     resident(device, object)
@@ -467,7 +482,7 @@ pub(crate) fn mapped_buffer(device: &ID3D12Device) -> windows::core::Result<()> 
 
 /// The flag memory is made with that [`resident`] waits for.
 pub(crate) fn not_resident() -> D3D12_HEAP_FLAGS {
-    if wait_resident() { D3D12_HEAP_FLAG_CREATE_NOT_RESIDENT } else { D3D12_HEAP_FLAG_NONE }
+    if make_resident() { D3D12_HEAP_FLAG_CREATE_NOT_RESIDENT } else { D3D12_HEAP_FLAG_NONE }
 }
 
 /// A queue of its own that new memory is waited for with ([`mapped`]).
@@ -555,7 +570,7 @@ pub(crate) fn mapped(device: &ID3D12Device) -> windows::core::Result<()> {
     let n = MAPPED[0].load(Ordering::Relaxed);
     if n == 1 || n.is_multiple_of(200) {
         tracing::info!(
-            "new card memory waited for until it is mapped (VICTORY_WAIT_RESIDENT=0: not), since the start: {n} times, {:.1} ms, the longest {:.1} ms",
+            "new card memory waited for until it is mapped (VICTORY_WAIT_RESIDENT=0: not; 1: also MakeResident; 2/textures: the mapping only), since the start: {n} times, {:.1} ms, the longest {:.1} ms",
             MAPPED[1].load(Ordering::Relaxed) as f64 / 1000.0,
             MAPPED[2].load(Ordering::Relaxed) as f64 / 1000.0
         );
@@ -568,7 +583,7 @@ static MAPPED: [std::sync::atomic::AtomicU64; 3] = [const { std::sync::atomic::A
 
 /// New memory (made with [`not_resident`]) is resident when this returns.
 pub(crate) fn resident(device: &ID3D12Device, object: &impl Interface) -> windows::core::Result<()> {
-    if !wait_resident() {
+    if !make_resident() {
         return Ok(());
     }
     let started = std::time::Instant::now();
