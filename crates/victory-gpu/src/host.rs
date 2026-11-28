@@ -10610,6 +10610,10 @@ impl Host {
     pub(crate) fn upload_buffer(&self, size: u64) -> Option<(ID3D12Resource, *mut u8)> {
         let _p2_al = crate::phase2_prof::span(crate::phase2_prof::t::D3D_ALLOC_COMMIT);
         crate::phase2_prof::inc_by(crate::phase2_prof::c::D3D_ALLOC_BYTES, size);
+        // (cut from a block, if it is small enough: `crate::pool::cpu_buffer`)
+        if let Some(cut) = crate::pool::cpu_buffer(&self.device, crate::pool::CpuBuffer::Upload, size) {
+            return Some(cut);
+        }
         MADE[0].fetch_add(1, Ordering::Relaxed);
         MADE[1].fetch_add(size, Ordering::Relaxed);
         let heap = D3D12_HEAP_PROPERTIES {
@@ -11909,6 +11913,10 @@ impl Host {
     pub(crate) fn shared_buffer(&self, size: u64) -> Option<(ID3D12Resource, *mut u8)> {
         let _p2_al = crate::phase2_prof::span(crate::phase2_prof::t::D3D_ALLOC_COMMIT);
         crate::phase2_prof::inc_by(crate::phase2_prof::c::D3D_ALLOC_BYTES, size);
+        // (cut from a block, if it is small enough: `crate::pool::cpu_buffer`)
+        if let Some(cut) = crate::pool::cpu_buffer(&self.device, crate::pool::CpuBuffer::Shared, size) {
+            return Some(cut);
+        }
         MADE[2].fetch_add(1, Ordering::Relaxed);
         MADE[3].fetch_add(size, Ordering::Relaxed);
         let heap = D3D12_HEAP_PROPERTIES {
