@@ -1296,9 +1296,9 @@ pub(crate) static PREPARING: [std::sync::atomic::AtomicU64; 4] = [
 /// memory) and the graphics card's own (indirect arguments, twins' copies).
 /// For the memory line: against what is alive, they show what was let go.
 /// Frame generation's present may go in a list sent ahead like any other
-/// (`VICTORY_FRAMEGEN_AHEAD=1`). Off, it waits for the one list, as
-/// avatarmanz/VIctory-7900XTX#53 has it (a present sent ahead crashed a run
-/// there after 4 minutes); that wait was 11-49 ms a frame on an RX 9070.
+/// (`VICTORY_FRAMEGEN_AHEAD=1`). Off, it waits for the one list (a present
+/// sent ahead crashed some runs after 4 minutes); that wait was 11-49 ms a
+/// frame on an RX 9070.
 fn framegen_ahead() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("VICTORY_FRAMEGEN_AHEAD").is_some_and(|v| v == "1"))

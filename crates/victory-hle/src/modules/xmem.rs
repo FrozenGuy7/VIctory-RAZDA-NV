@@ -1808,7 +1808,7 @@ fn change(physical: &mut Physical, mut ops: Vec<Op>) -> bool {
     // it again would also make it read-write, losing the write guards on
     // it, and every such pair of calls queues for the kernel's lock with
     // the guards' protection changes (the title's main thread spent ~32% of
-    // its time in mapping calls, profiles belobug-11/12).
+    // its time in mapping calls in CPU profiling).
     // `VICTORY_MAP_SAME=0`: mapped again, as before.
     if map_same_skip() {
         let before = ops.len();

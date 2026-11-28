@@ -6162,7 +6162,7 @@ fn loose(address: u64, end: u64, unsized_ask: bool, any: bool) -> Option<Arc<Sha
     // With tails or a finer grid the window to take is chosen among those
     // there; that choice is made under the shared lock too (it was made
     // only under the write lock, which every list thread then queued for:
-    // 16.5% of their time in profile belobug-9), and the write lock is
+    // 16.5% of their time in CPU profiling), and the write lock is
     // taken only to make a window.
     {
         let map = crate::phase2_prof::read_rw(crate::phase2_prof::lock::L_LOOSE_R, &LOOSE);
@@ -6198,7 +6198,7 @@ fn loose(address: u64, end: u64, unsized_ask: bool, any: bool) -> Option<Arc<Sha
         return Some(shadow.clone());
     }
     // The window is made without the lock (driver calls: every reader
-    // queued behind them, 15.6% of the list threads in profile belobug-10)
+    // queued behind them, 15.6% of the list threads in CPU profiling)
     // and put in after, unless another thread put the same one in meanwhile.
     drop(map);
     let finish = |shadow: Arc<Shadow>| -> Option<Arc<Shadow>> {
@@ -6333,7 +6333,7 @@ pub(crate) fn exact(address: u64, len: u64) -> Option<Arc<Shadow>> {
     EXACT_STATS[0].fetch_add(1, Ordering::Relaxed);
     let now = EXACT_TICK.fetch_add(1, Ordering::Relaxed) + 1;
     // Found (nearly always): under the shared lock, so that list threads
-    // asking at once do not queue (6.7% of their time in profile belobug-10).
+    // asking at once do not queue (6.7% of their time in CPU profiling).
     {
         let map = crate::phase2_prof::read_rw(crate::phase2_prof::lock::L_EXACT_R, &EXACT);
         if let Some((shadow, used)) = map.get(&(address, len)) {
@@ -6350,7 +6350,7 @@ pub(crate) fn exact(address: u64, len: u64) -> Option<Arc<Shadow>> {
     }
     // The sweep looks at every copy kept (two COM calls each) under the
     // lock every list thread takes here: done on every miss, with ~2,700
-    // kept, it was a fifth of the list threads' time (profile belobug-6).
+    // kept, it was a fifth of the list threads' time in CPU profiling.
     // Now only once the map has doubled since the last sweep.
     if map.len() >= EXACT_SWEEP_AT.load(Ordering::Relaxed).max(MANY) {
         // Held by the map alone (no list), its buffer by the copy alone (no
